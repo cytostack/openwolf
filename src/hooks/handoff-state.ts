@@ -56,6 +56,7 @@ export function reconcileActive(root:string,agent:string,session:string):ActiveS
   }
   try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return emptyActive(agent,session)}
 }
+const UNREPORTED_COMMAND='Validation command: ';
 export function observeCheckpoint(root:string,agent:string,hook:string,input:any):void {
   const session=typeof input.session_id==='string'?input.session_id:'';if(!session)return;
   let kind='',text='';
@@ -66,7 +67,14 @@ export function observeCheckpoint(root:string,agent:string,hook:string,input:any
   if(hook==='post-write'){kind='edit';const f=input.tool_input?.file_path??input.tool_input?.path??'';text=sensitivePath(f)?'[sensitive path omitted]':String(f)}
   if(hook==='post-bash'){
     const command=input.tool_input?.command;
-    if(typeof command==='string'&&/\b(test|pytest|vitest|jest|cargo test|go test|build|check)\b/i.test(command)){kind='validation-observation';text=`Command: ${command.slice(0,600)}; reported exit: ${input.tool_response?.exit_code??input.tool_response?.exitCode??'unavailable'}. Repository-at-execution hash unavailable; not current validation.`}
+    if(typeof command==='string'&&/\b(test|pytest|vitest|jest|cargo test|go test|build|check)\b/i.test(command)){
+      kind='validation-observation';
+      const exit=input.tool_response?.exit_code??input.tool_response?.exitCode;
+      const observation=typeof exit==='number'&&Number.isInteger(exit)
+        ? `Command: ${command.slice(0,600)}; reported exit: ${exit}`
+        : `${UNREPORTED_COMMAND}${command.slice(0,600)}`;
+      text=`${observation}. Repository-at-execution hash unavailable; not current validation.`;
+    }
   }
   if(kind)queueCheckpoint(root,agent,session,{id:input.tool_use_id?hook+':'+input.tool_use_id:crypto.randomUUID(),kind,at:new Date().toISOString(),text:redact(text)});
 }
@@ -81,7 +89,7 @@ export function activeContext(root:string,agent:string,session:string,force=fals
       if(hashText(JSON.stringify(p))===s.imported_packet)handover={from:p.from,source_session:p.session.id,branch:p.repo.branch,head:p.repo.head,gaps:p.gaps,events:p.events.slice(-5).map((e:any)=>({id:e.id,kind:e.kind,text:redact(e.text).slice(0,600)})),freshness:'Verified at explicit import; these remain historical observations'};
     }
   } catch {handover={gap:'Imported packet is unavailable'}}
-  const payload={handover,objective:s.objective,constraints:s.constraints,next_action:s.next_action,unresolved:s.unresolved,completed:s.completed.slice(-8),imported_packet:s.imported_packet,recent:s.recent.filter(e=>e.kind!=='turn-end' && !(e.kind==='validation-observation' && /reported exit: unavailable/.test(e.text))).slice(-4)};
+  const payload={handover,objective:s.objective,constraints:s.constraints,next_action:s.next_action,unresolved:s.unresolved,completed:s.completed.slice(-8),imported_packet:s.imported_packet,recent:s.recent.filter(e=>e.kind!=='turn-end' && !(e.kind==='validation-observation' && (e.text.startsWith(UNREPORTED_COMMAND)||/reported exit: unavailable/.test(e.text)))).slice(-4)};
   if(!payload.objective&&!payload.next_action&&!payload.unresolved.length&&!payload.imported_packet)return '';
   const changed:Record<string,unknown>={};
   for(const [key,value] of Object.entries(payload))if(key!=='recent' && (force||!s.last_context||JSON.stringify(s.last_context[key])!==JSON.stringify(value)))changed[key]=value;

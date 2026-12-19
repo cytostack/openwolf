@@ -50,6 +50,30 @@ test('source and Git watcher errors are logged without terminating the daemon',a
   await watcher.close();
 });
 
+test('validation observations omit missing exits and keep them out of restored context',async t=>{
+  const root=fixture(t);
+  const {observeCheckpoint,reconcileActive,activeContext}=await import('../dist/src/hooks/handoff-state.js');
+  const observe=(command:string,tool_response:unknown)=>observeCheckpoint(root,'claude','post-bash',{
+    session_id:'session-one',tool_input:{command},tool_response,
+  });
+  observeCheckpoint(root,'claude','user-prompt-submit',{session_id:'session-one',prompt:'Check the build'});
+  observe('pytest unknown',{stdout:'ok',stderr:'',interrupted:false});
+  observe('pytest interrupted',{interrupted:true});
+  observe('pytest green',{exit_code:0});
+  observe('pytest red',{exitCode:2});
+  const rows=reconcileActive(root,'claude','session-one').recent.filter(e=>e.kind==='validation-observation');
+  assert.equal(rows.length,4);
+  for(const label of ['unknown','interrupted']){
+    const text=rows.find(e=>e.text.includes('pytest '+label))!.text;
+    assert.doesNotMatch(text,/reported exit/);
+    assert.match(text,/not current validation/);
+  }
+  const context=activeContext(root,'claude','session-one',true);
+  assert.doesNotMatch(context,/pytest (unknown|interrupted)/);
+  assert.match(context,/pytest green; reported exit: 0/);
+  assert.match(context,/pytest red; reported exit: 2/);
+});
+
 test('context is silent after tool-only changes, but restores after compaction',async t=>{
   const root=fixture(t);
   const {queueCheckpoint,activeContext}=await import('../dist/src/hooks/handoff-state.js');
